@@ -1,6 +1,9 @@
 import { Resend } from 'resend';
 import { NextResponse } from 'next/server';
 import { dripSequence, segmentedDripSequences } from '@/lib/email-templates';
+import { outreach } from '@/lib/outreach-switch';
+
+export const dynamic = 'force-dynamic';
 
 /**
  * Drip Campaign Cron Job
@@ -20,6 +23,11 @@ import { dripSequence, segmentedDripSequences } from '@/lib/email-templates';
  */
 
 export async function GET(request: Request) {
+  // What the outreach switch's own page asks: does this job see the switch? Says nothing else.
+  if (new URL(request.url).searchParams.get('switch') === '1') {
+    return NextResponse.json({ switch: await outreach() }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+
   // Verify this is a cron request (security)
   const authHeader = request.headers.get('authorization');
   if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -60,6 +68,8 @@ export async function GET(request: Request) {
     for (const contact of contacts.data) {
       // Skip if no subscription date metadata
       if (!contact.created_at) continue;
+      // Anyone who unsubscribed gets nothing more
+      if (contact.unsubscribed) continue;
 
       const subscribedAt = new Date(contact.created_at);
       const daysSinceSubscription = Math.floor(
@@ -84,6 +94,11 @@ export async function GET(request: Request) {
       if (sentDays.includes(emailToSend.day)) {
         console.log(`Email day ${emailToSend.day} already sent to ${contact.email}`);
         continue;
+      }
+
+      // Held while the outreach switch is paused or can't be read (asked before every send)
+      if ((await outreach()) !== 'on') {
+        return NextResponse.json({ success: true, message: 'Held by the outreach switch', emailsSent: emailsSent.length });
       }
 
       // Send the drip email
